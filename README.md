@@ -2,7 +2,7 @@
 
 Makes loading much faster in the GOG version of XCOM 2 **without** War of the Chosen.
 
-Measured by stopwatch on one PC with a hard disk:
+Measured by stopwatch on one PC with a hard disk HDD :
 
 | | Without the fix | With the fix |
 |---|---|---|
