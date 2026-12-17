@@ -1,0 +1,48 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version for a draft release, e.g. v1.0 (leave empty to only build)'
+        required: false
+
+permissions:
+  contents: write   # only used to create the draft release
+
+jobs:
+  dll:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install the compiler
+        run: sudo apt-get update && sudo apt-get install -y gcc-mingw-w64-x86-64
+
+      - name: Compile dinput8.dll
+        run: x86_64-w64-mingw32-gcc -shared -O2 -Wall -s -static-libgcc -o dinput8.dll loadfix.c dinput8.def -lwinmm -ladvapi32
+
+      - name: Collect the files to ship
+        run: |
+          mkdir dist
+          cp dinput8.dll loadfix.ini README.txt LICENSE dist/
+          sha256sum dist/dinput8.dll
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: xcom2-gog-loadfix
+          path: dist/
+
+      - name: Create a draft release (when a version is given)
+        if: inputs.version != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          zip -j "xcom2-gog-loadfix-$VERSION.zip" dist/*
+          gh release create "$VERSION" "xcom2-gog-loadfix-$VERSION.zip" \
+            --draft --target "$GITHUB_SHA" --title "$VERSION" \
+            --notes "Built by GitHub Actions from commit $GITHUB_SHA. SHA-256 of dinput8.dll: $(sha256sum dist/dinput8.dll | cut -d' ' -f1)"
