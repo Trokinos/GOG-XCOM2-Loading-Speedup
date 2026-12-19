@@ -2,6 +2,8 @@
 // The engine gives background package loading only 3-20 ms per frame. This hooks
 // UObject::ProcessAsyncLoading (in memory only) and lets it run longer while a long load is in progress.
 // No file of the game is modified. Uninstall = delete dinput8.dll.
+// v1.1: the picture of the troop ship can switch off while a mission loads (SceneAuto) and back on by itself;
+//       the harmless "Already In Octree" log warnings can be skipped (SkipOctreeWarnings).
 // v1.0: logs which folders are checked; recorder off by default.
 // v0.4: the game saves its shader cache under Documents but only finds it at startup in the
 //       install folder, so it is copied there before the engine starts (ShaderCacheFix).
@@ -45,10 +47,14 @@ static double bStart, bLast, bInside;
 static unsigned bFrames;
 static double bWait;
 
+static int gSceneKey;                // 0 = the 3D drawing experiment is disabled
+static int gSceneAuto;               // 1 = switch by itself, from the game's log
+static void scene_frame(void);
 static unsigned long long hPal(int useLimit, float limit, void *exclude) {
   static int depth;
   unsigned long long r = 0;
   if ((BYTE *)__builtin_return_address(0) == gFrameRet) InterlockedIncrement(&gFrames);
+  if ((gSceneKey || gSceneAuto) && (BYTE *)__builtin_return_address(0) == gFrameRet) scene_frame();
   // blocking flushes, excluded-package calls and nested calls keep the original behaviour
   if (!useLimit || exclude || depth || *gPending <= 0) {
     r = gOrig(useLimit, limit, exclude);
@@ -234,6 +240,149 @@ static void install_resfix(BYTE *base, BYTE *stub) {
   logf_("resource loop: %s", gFixRes ? "fixed" : "timed only");
 }
 
+// ---------- experiment: 3D world drawing on/off ----------
+#define RVA_RENDER   0x007b6de0u  // BeginRenderingViewFamily(canvas, viewFamily)
+#define RVA_CALL1    0x00559e68u  // its two call sites in the viewport draw function
+#define RVA_CALL2    0x0055a4cdu
+#define RVA_DRAWTILE 0x00710d60u  // the engine's own tile drawing, as used for its black bars
+#define RVA_FLUSH_C  0x00715e10u  // canvas flush
+#define SCENE_MAX_MS 120000.0     // the picture always comes back after 2 minutes
+typedef void (*Render_t)(void *, void *);
+typedef void (*Tile_t)(void *, float, float, float, float, float, float, float, float, const float *, void *, int);
+typedef void (*CFlush_t)(void *, int);
+static Render_t gRender;
+static Tile_t gTile;
+static CFlush_t gCFlush;
+static volatile int gSceneOff;
+static double gSceneStart;
+static unsigned gSceneFrames;
+
+static void hRender(void *canvas, void *family) {
+  static const float black[4] = {0, 0, 0, 1};
+  if (!gSceneOff) { gRender(canvas, family); return; }
+  gTile(canvas, 0, 0, 8192, 8192, 0, 0, 1, 1, black, NULL, 0);
+  gCFlush(canvas, 0);                  // so that menus and text drawn afterwards stay on top
+}
+static BYTE gKeyPrev[256];
+static void scene_set(int off, const char *why) {
+  if (off == gSceneOff) return;
+  gSceneOff = off;
+  if (off) { gSceneStart = now_ms(); gSceneFrames = 0; for (int k = 1; k < 255; k++) gKeyPrev[k] = (GetAsyncKeyState(k) & 0x8000) != 0; logf_("3D drawing OFF (%s)", why); }
+  else {
+    double sec = (now_ms() - gSceneStart) / 1000;
+    logf_("3D drawing ON (%s): was off %.1f s, %.1f frames per second", why, sec, sec > 0 ? gSceneFrames / sec : 0);
+  }
+}
+static void logtap_install(void);
+static void scene_frame(void) {        // once per frame
+  static int was, tapDone;
+  if (!tapDone) { tapDone = 1; if (gSceneAuto) logtap_install(); }
+  DWORD pid = 0; GetWindowThreadProcessId(GetForegroundWindow(), &pid);
+  int fg = pid == GetCurrentProcessId();
+  int down = gSceneKey && fg && (GetAsyncKeyState(gSceneKey) & 0x8000) != 0;
+  if (down && !was) scene_set(!gSceneOff, "key");
+  was = down;
+  if (gSceneOff) {
+    gSceneFrames++;
+    // any new key press or click brings the picture back (keys already held when it went off are ignored)
+    if (fg) for (int k = 1; k < 255; k++) {
+      int d = (GetAsyncKeyState(k) & 0x8000) != 0;
+      if (d && !gKeyPrev[k] && k != gSceneKey) { scene_set(0, "key or click"); break; }
+      gKeyPrev[k] = (BYTE)d;
+    }
+    if (now_ms() - gSceneStart > SCENE_MAX_MS) scene_set(0, "time limit");
+  }
+}
+// ---------- watching the game's log ----------
+// All log lines pass through the log device's Serialize(text, event), the second slot of its vtable.
+#define RVA_GLOG  0x01b343a0u   // pointer to the log device
+#define RVA_GWARN 0x01dde720u   // pointer to the warning device (used for some lines)
+typedef void (*Ser_t)(void *, const wchar_t *, int);
+static Ser_t gSerA, gSerB;
+static volatile int gArmed;     // a mission-start load (tactical LoadMap) is under way
+static double gOctMs; static unsigned gOctLines;
+static void log_line(const wchar_t *m) {
+  if (!m || !gSceneAuto) return;
+  switch (m[0]) {
+  case L'L':
+    if (!wcsncmp(m, L"LoadMap: ", 9)) {
+      int tactical = wcsstr(m, L"XComTacticalGame") && !wcsstr(m, L"LoadingSave");
+      gArmed = tactical;
+      if (!tactical && gSceneOff) scene_set(0, "another map");
+    }
+    break;
+  case L'-':
+    if (!wcsncmp(m, L"--- LOADING MOVIE TIME", 22)) { if (gArmed) { gArmed = 0; scene_set(1, "interior shown"); } }
+    else if (!wcsncmp(m, L"--- LOADING MOVIE START", 23)) { if (gSceneOff) scene_set(0, "new loading screen"); }
+    break;
+  case L'F':
+    if (!wcsncmp(m, L"Finished building visibility map.", 33)) {
+      if (gSceneOff) scene_set(0, "map ready");
+      if (gOctLines) logf_("octree warnings so far in this load: %u lines, %.2f s spent writing them", gOctLines, gOctMs / 1000);
+      gOctLines = 0; gOctMs = 0;
+    }
+    break;
+  }
+}
+static void hSerA(void *self, const wchar_t *m, int ev) {
+  if (m && m[0] == L'O' && !wcsncmp(m, L"Octree Warning", 14)) {   // measure what these lines cost to write
+    double t = now_ms(); gSerA(self, m, ev); gOctMs += now_ms() - t; gOctLines++; return;
+  }
+  gSerA(self, m, ev); log_line(m);
+}
+static void hSerB(void *self, const wchar_t *m, int ev) { gSerB(self, m, ev); log_line(m); }
+static BYTE *gTapBase;
+static void tap_one(void *dev, int which) {
+  if (!dev) return;
+  void **vt = *(void ***)dev;
+  if (!vt) return;
+  void **slot = vt + 1;
+  if (*slot == (void *)hSerA || *slot == (void *)hSerB) return;       // already hooked
+  void *h;
+  if (which == 0) { gSerA = (Ser_t)*slot; h = (void *)hSerA; } else { gSerB = (Ser_t)*slot; h = (void *)hSerB; }
+  patch((BYTE *)slot, &h, sizeof h);
+  logf_("log tap %d installed", which);
+}
+static void logtap_install(void) {
+  tap_one(*(void **)(gTapBase + RVA_GLOG), 0);
+  tap_one(*(void **)(gTapBase + RVA_GWARN), 1);
+}
+
+static void install_scene(BYTE *base, BYTE *stub) {
+  if (!calls(base, RVA_CALL1, RVA_RENDER) || !calls(base, RVA_CALL2, RVA_RENDER)
+      || !same(base + RVA_RENDER, "488bc4554156415748")) {
+    logf_("render calls do not match: 3D switch not installed"); gSceneKey = 0; return;
+  }
+  gTapBase = base;
+  gRender = (Render_t)(void *)(base + RVA_RENDER);
+  gTile = (Tile_t)(void *)(base + RVA_DRAWTILE);
+  gCFlush = (CFlush_t)(void *)(base + RVA_FLUSH_C);
+  absjmp(stub + 96, (void *)hRender);
+  unsigned sites[2] = {RVA_CALL1, RVA_CALL2};
+  for (int i = 0; i < 2; i++) {
+    int rel = (int)(stub + 96 - (base + sites[i] + 5));
+    patch(base + sites[i] + 1, &rel, 4);
+  }
+  logf_("3D switch installed: key %d, automatic %s", gSceneKey, gSceneAuto ? "on" : "off");
+}
+
+// ---------- Octree warnings ----------
+// FOctree::AddActor writes "Already In Octree" when a component is added twice, then removes and re-adds
+// it anyway. The warning is diagnostic only; this skips building and writing it.
+#define RVA_OCTWARN 0x00551187u  // jne to the code that continues without the warning
+#define RVA_OCTDEST 0x00551232u
+static int gSkipOct;
+static void install_octree(BYTE *base) {
+  BYTE *p = base + RVA_OCTWARN;
+  if (p[0] != 0x0f || p[1] != 0x85 || p + 6 + *(int *)(p + 2) != base + RVA_OCTDEST
+      || !same(base + 0x551181, "393d")) {
+    logf_("octree warning code does not match: not patched"); return;
+  }
+  BYTE jmp[6] = {0x90, 0xe9}; memcpy(jmp + 2, p + 2, 4);      // nop; jmp <same target>
+  patch(p, jmp, 6);
+  logf_("octree warnings: skipped");
+}
+
 // returns 1 if hooked. base = start of the mapped XCom2.exe image
 int install(BYTE *base) {
   LARGE_INTEGER f; QueryPerformanceFrequency(&f); gFreq = (double)f.QuadPart;
@@ -261,6 +410,9 @@ int install(BYTE *base) {
   VirtualProtect(target, 5, old, &old);
   FlushInstructionCache(GetCurrentProcess(), target, 5);
   install_resfix(base, stub);
+  if (gSkipOct) install_octree(base);
+  if (gSceneKey || gSceneAuto) install_scene(base, stub);
+  logf_("XCOM 2 GOG load fix v1.1");
   logf_("hook installed: boost %s, %.0f ms per frame after %.0f ms of loading",
         gEnabled ? "on" : "off (measure only)", gBudget, gArm);
   return 1;
@@ -337,6 +489,9 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD why, LPVOID reserved) {
   int idle = GetPrivateProfileIntW(L"loadfix", L"IdleMs", 15, path);
   gIdle = idle < 0 ? 0 : idle > 200 ? 200 : idle;
   gFixRes = GetPrivateProfileIntW(L"loadfix", L"FixResources", 1, path);
+  gSkipOct = GetPrivateProfileIntW(L"loadfix", L"SkipOctreeWarnings", 1, path);
+  gSceneKey = GetPrivateProfileIntW(L"loadfix", L"SceneKey", 0, path);
+  gSceneAuto = GetPrivateProfileIntW(L"loadfix", L"SceneAuto", 0, path);
   gDiag = GetPrivateProfileIntW(L"loadfix", L"Diag", 0, path);
   if (GetPrivateProfileIntW(L"loadfix", L"ShaderCacheFix", 1, path)) shader_fix(dir);
   timeBeginPeriod(1);
