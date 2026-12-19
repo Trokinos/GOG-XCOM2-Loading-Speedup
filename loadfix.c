@@ -2,6 +2,8 @@
 // The engine gives background package loading only 3-20 ms per frame. This hooks
 // UObject::ProcessAsyncLoading (in memory only) and lets it run longer while a long load is in progress.
 // No file of the game is modified. Uninstall = delete dinput8.dll.
+// v1.1.1: no black screen when the map is ready before the loading movie ends (Avenger defence missions);
+//         the picture returns after SceneTimeoutSec (60 by default).
 // v1.1: the picture of the troop ship can switch off while a mission loads (SceneAuto) and back on by itself;
 //       the harmless "Already In Octree" log warnings can be skipped (SkipOctreeWarnings).
 // v1.0: logs which folders are checked; recorder off by default.
@@ -246,7 +248,7 @@ static void install_resfix(BYTE *base, BYTE *stub) {
 #define RVA_CALL2    0x0055a4cdu
 #define RVA_DRAWTILE 0x00710d60u  // the engine's own tile drawing, as used for its black bars
 #define RVA_FLUSH_C  0x00715e10u  // canvas flush
-#define SCENE_MAX_MS 120000.0     // the picture always comes back after 2 minutes
+static double gSceneMax = 60000.0;   // the picture always comes back after SceneTimeoutSec
 typedef void (*Render_t)(void *, void *);
 typedef void (*Tile_t)(void *, float, float, float, float, float, float, float, float, const float *, void *, int);
 typedef void (*CFlush_t)(void *, int);
@@ -290,7 +292,7 @@ static void scene_frame(void) {        // once per frame
       if (d && !gKeyPrev[k] && k != gSceneKey) { scene_set(0, "key or click"); break; }
       gKeyPrev[k] = (BYTE)d;
     }
-    if (now_ms() - gSceneStart > SCENE_MAX_MS) scene_set(0, "time limit");
+    if (now_ms() - gSceneStart > gSceneMax) scene_set(0, "time limit");
   }
 }
 // ---------- watching the game's log ----------
@@ -313,10 +315,11 @@ static void log_line(const wchar_t *m) {
     break;
   case L'-':
     if (!wcsncmp(m, L"--- LOADING MOVIE TIME", 22)) { if (gArmed) { gArmed = 0; scene_set(1, "interior shown"); } }
-    else if (!wcsncmp(m, L"--- LOADING MOVIE START", 23)) { if (gSceneOff) scene_set(0, "new loading screen"); }
+    else if (!wcsncmp(m, L"--- LOADING MOVIE START", 23)) { gArmed = 0; if (gSceneOff) scene_set(0, "new loading screen"); }
     break;
   case L'F':
     if (!wcsncmp(m, L"Finished building visibility map.", 33)) {
+      gArmed = 0;                      // ready before the movie ended (e.g. Avenger defence): nothing to hide
       if (gSceneOff) scene_set(0, "map ready");
       if (gOctLines) logf_("octree warnings so far in this load: %u lines, %.2f s spent writing them", gOctLines, gOctMs / 1000);
       gOctLines = 0; gOctMs = 0;
@@ -412,7 +415,7 @@ int install(BYTE *base) {
   install_resfix(base, stub);
   if (gSkipOct) install_octree(base);
   if (gSceneKey || gSceneAuto) install_scene(base, stub);
-  logf_("XCOM 2 GOG load fix v1.1");
+  logf_("XCOM 2 GOG load fix v1.1.1");
   logf_("hook installed: boost %s, %.0f ms per frame after %.0f ms of loading",
         gEnabled ? "on" : "off (measure only)", gBudget, gArm);
   return 1;
@@ -492,6 +495,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD why, LPVOID reserved) {
   gSkipOct = GetPrivateProfileIntW(L"loadfix", L"SkipOctreeWarnings", 1, path);
   gSceneKey = GetPrivateProfileIntW(L"loadfix", L"SceneKey", 0, path);
   gSceneAuto = GetPrivateProfileIntW(L"loadfix", L"SceneAuto", 0, path);
+  { int sec = GetPrivateProfileIntW(L"loadfix", L"SceneTimeoutSec", 60, path); gSceneMax = (sec < 20 ? 20 : sec > 300 ? 300 : sec) * 1000.0; }
   gDiag = GetPrivateProfileIntW(L"loadfix", L"Diag", 0, path);
   if (GetPrivateProfileIntW(L"loadfix", L"ShaderCacheFix", 1, path)) shader_fix(dir);
   timeBeginPeriod(1);

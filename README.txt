@@ -1,4 +1,4 @@
-XCOM 2 Load Fix v1.1 - for the GOG version of the base game (no War of the Chosen)
+XCOM 2 Load Fix v1.1.1 - for the GOG version of the base game (no War of the Chosen)
 
 Makes loading much faster. On one PC with a hard disk old HDD:
   going to a mission       3 min 15 s -> about 1 min
@@ -16,7 +16,7 @@ WHAT YOU WILL NOTICE
     "press a key to continue". This is what makes the loading fast. It switches off
     only for mission starts, not for saves or the return trip.
   - Pressing F8 switches the picture off/on by hand (also useful on the return trip).
-    Any key press or click brings it back, and it always returns after 2 minutes.
+    Any key press or click brings it back, and it always returns after 60 seconds (SceneTimeoutSec in loadfix.ini).
   - To always see the troop ship, set SceneAuto=0 in loadfix.ini.
   - The animation is choppier during other loads. This is normal.
 
@@ -30,9 +30,6 @@ NOTES
   No game file is modified. Some antivirus programs may flag an unsigned DLL.
   It checks for key presses only for F8 and, while the picture is off, to bring it back.
   It does not record or send anything.
-
-say that it was tested on one PC, with an old HDD, the French-language GOG install
-If you are using the gog version of XCOM2 without War of the Chosen and you don't see any improvement on the loading time of going into mission and returning , post a bug report with the loadfix.log so Claude AI will check what's wrong.
 
 BUILD      x86_64-w64-mingw32-gcc -shared -O2 -s -static-libgcc -o dinput8.dll loadfix.c dinput8.def -lwinmm -ladvapi32 -luser32
 CREDITS    Loader time budget described by robojumper (robojumper.github.io/too-real/multitasking/).

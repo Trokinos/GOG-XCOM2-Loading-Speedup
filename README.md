@@ -22,7 +22,7 @@ The game loads `dinput8.dll` from its own folder. This one:
 - while a mission loads, stops drawing the 3D troop ship (menus, text and voices stay) and
   starts again when the map is ready. To know when, it **reads the text the game writes to
   its own log** (it is only looking for three lines: `LoadMap`, `LOADING MOVIE TIME` and
-  `Finished building visibility map`). Set `SceneAuto=0` to turn this off;
+  `Finished building visibility map`). Set `SceneAuto=0` to turn this off. The picture always returns by itself after at most 60 seconds (`SceneTimeoutSec`);
 - checks the F8 key (configurable) and, only while the picture is off, whether any key or
   mouse button is pressed, to bring the picture back. **It does not record keys** and keeps
   nothing; see `scene_frame` in `loadfix.c`;
