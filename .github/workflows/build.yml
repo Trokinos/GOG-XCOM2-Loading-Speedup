@@ -23,7 +23,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y gcc-mingw-w64-x86-64
 
       - name: Compile dinput8.dll
-        run: x86_64-w64-mingw32-gcc -shared -O2 -Wall -s -static-libgcc -o dinput8.dll loadfix.c dinput8.def -lwinmm -ladvapi32
+        run: x86_64-w64-mingw32-gcc -shared -O2 -Wall -s -static-libgcc -o dinput8.dll loadfix.c dinput8.def -lwinmm -ladvapi32 -luser32
 
       - name: Collect the files to ship
         run: |
